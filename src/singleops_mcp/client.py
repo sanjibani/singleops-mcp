@@ -1,4 +1,11 @@
-"""Async HTTP client for Singleops.
+"""Async HTTP client for the SingleOps Public API.
+
+SingleOps is the leading US green-industry field-service platform (landscaping,
+tree care, irrigation, lawn care, sod farms), built by Granum. Public REST API
+at https://app.singleops.com/api/v1/. Auth uses a `user_email` + `user_token`
+pair passed in the body for POST requests and as URL parameters for GET
+requests. Contact support@singleops.com to provision an API user (API access
+gated to MAX plan).
 
 Built on industry-leading patterns (encode/httpx, stripe-python, authlib,
 boto3):
@@ -9,10 +16,8 @@ boto3):
   ``request_id``, ``retry_after``). See ``exceptions.py``.
 - **Application-level retry** with exponential backoff + full jitter on 429
   and 5xx responses, honoring the ``Retry-After`` header.
-
-Fill in the auth section below based on your SaaS — OAuth 2 client_credentials,
-authorization-code, API key, two-key (developer + customer), etc.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -20,6 +25,7 @@ import contextlib
 import os
 import random
 import time
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlencode
 
@@ -36,13 +42,12 @@ from .exceptions import (
     SingleopsRateLimitError,
 )
 
-
 log = structlog.get_logger(__name__)
 
 
 # --- Configuration constants -----------------------------------------------
 
-DEFAULT_BASE_URL = "https://api.example.com"
+DEFAULT_BASE_URL = "https://app.singleops.com"
 DEFAULT_TIMEOUT = 30.0
 API_PATH_PREFIX = "/api/v1"
 
@@ -60,16 +65,6 @@ RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 
 
 # --- HTTP status → exception dispatch ---------------------------------------
-#
-# Single source of truth for "given an HTTP status code, which typed exception
-# do we raise?". Each entry is (matcher, ExceptionClass, message_builder).
-# Adding a new status code = one row, no new if/elif branches.
-#
-# Customize per SaaS: replace `_msg_auth_403` body, etc. Add or remove rows
-# to match the upstream API's failure surface.
-
-
-from collections.abc import Callable  # noqa: E402  (placed here for top-down readability)
 
 
 def _extract_request_id(response: httpx.Response) -> str | None:
@@ -100,22 +95,23 @@ def _parse_retry_after(response: httpx.Response) -> float | None:
 
 
 def _msg_not_found(r: httpx.Response) -> str:
-    return f"Singleops resource not found: {r.url}"
+    return f"SingleOps resource not found: {r.url}"
 
 
 def _msg_auth(r: httpx.Response) -> str:
     return (
-        f"Singleops rejected the request (HTTP {r.status_code}). "
-        "Check your credentials and scopes."
+        f"SingleOps rejected the request (HTTP {r.status_code}). "
+        "Check SINGLEOPS_USER_EMAIL and SINGLEOPS_USER_TOKEN. "
+        "API access requires the MAX plan; contact support@singleops.com."
     )
 
 
 def _msg_rate_limit(_: httpx.Response) -> str:
-    return "Singleops rate limit hit (HTTP 429). Slow down."
+    return "SingleOps rate limit hit (HTTP 429). Slow down."
 
 
 def _msg_server_error(r: httpx.Response) -> str:
-    return f"Singleops server error (HTTP {r.status_code})"
+    return f"SingleOps server error (HTTP {r.status_code})"
 
 
 _STATUS_DISPATCH: list[
@@ -139,35 +135,47 @@ def _retry_delay(attempt: int, retry_after: float | None = None) -> float:
     """Exponential backoff with full jitter, clamped to [0.5, 30] seconds."""
     if retry_after is not None:
         return min(float(retry_after), DEFAULT_MAX_RETRY_DELAY)
-    delay = min(DEFAULT_BASE_RETRY_DELAY * (2 ** attempt), DEFAULT_MAX_RETRY_DELAY)
+    delay = min(DEFAULT_BASE_RETRY_DELAY * (2**attempt), DEFAULT_MAX_RETRY_DELAY)
     return float(delay * random.uniform(0.5, 1.0))  # full jitter
 
 
 class SingleopsClient:
-    """Async client for Singleops's REST API.
+    """Async client for the SingleOps Public API.
 
-    Replace the ``__init__`` parameters with whatever auth scheme your SaaS
-    uses (OAuth 2 client_credentials, OAuth 2 authorization-code, API key,
-    two-key developer+customer, bearer token, etc.).
+    Auth: pass ``user_email`` (API user email) and ``user_token`` (API user
+    secret token). The pair is sent in the request body for POST requests
+    and as URL query parameters for GET requests, per the SingleOps API
+    docs. Provision the API user by emailing support@singleops.com from the
+    account owner; API access is gated to the MAX plan.
     """
 
     def __init__(
         self,
-        api_key: str | None = None,
+        user_email: str | None = None,
+        user_token: str | None = None,
         *,
         base_url: str = DEFAULT_BASE_URL,
         timeout: float = DEFAULT_TIMEOUT,
         max_retries: int = DEFAULT_MAX_RETRIES,
     ) -> None:
-        api_key = api_key or os.environ.get("SINGLEOPS_API_KEY")
+        user_email = user_email or os.environ.get("SINGLEOPS_USER_EMAIL")
+        user_token = user_token or os.environ.get("SINGLEOPS_USER_TOKEN")
 
-        if not api_key:
+        if not user_email:
             raise SingleopsAuthError(
-                "Singleops credentials missing. Set SINGLEOPS_API_KEY."
+                "SingleOps credentials missing. Set SINGLEOPS_USER_EMAIL "
+                "(the API user's email; contact support@singleops.com to provision)."
+            )
+        if not user_token:
+            raise SingleopsAuthError(
+                "SingleOps credentials missing. Set SINGLEOPS_USER_TOKEN "
+                "(the API user's secret token issued by SingleOps support)."
             )
 
-        assert api_key is not None
-        self._api_key: str = api_key
+        assert user_email is not None
+        assert user_token is not None
+        self._user_email: str = user_email
+        self._user_token: str = user_token
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout
         self._max_retries = max_retries
@@ -192,7 +200,7 @@ class SingleopsClient:
             limits=limits,
             transport=transport,
             headers={
-                "User-Agent": f"singleops_mcp/{__version__}",
+                "User-Agent": f"singleops-mcp/{__version__}",
                 "Accept": "application/json",
             },
             follow_redirects=False,
@@ -210,20 +218,37 @@ class SingleopsClient:
         """Flush keepalive connections and release the httpx client."""
         await self._client.aclose()
 
+    # --- Auth helpers ---------------------------------------------------------
+
+    def _auth_params(self) -> dict[str, str]:
+        """Auth params appended to GET URLs / POST bodies."""
+        return {"user_email": self._user_email, "user_token": self._user_token}
+
     # --- Request execution ----------------------------------------------------
 
-    def _build_url(
+    def _build_get_url(
         self,
         path: str,
         params: dict[str, Any] | None,
     ) -> str:
-        """Compose full URL with regular params."""
-        if not params:
-            return f"{API_PATH_PREFIX}{path}"
-        # Drop None values; urlencode handles the rest.
-        clean = {k: str(v) for k, v in params.items() if v is not None}
+        """Compose full URL for GET, including auth as URL params."""
+        all_params: dict[str, Any] = {**self._auth_params(), **(params or {})}
+        clean = {k: str(v) for k, v in all_params.items() if v is not None}
         query = urlencode(clean, doseq=True)
-        return f"{API_PATH_PREFIX}{path}?{query}" if query else f"{API_PATH_PREFIX}{path}"
+        suffix = f"?{query}" if query else ""
+        return f"{API_PATH_PREFIX}{path}{suffix}"
+
+    def _build_post_body(
+        self,
+        json: Any,
+    ) -> dict[str, Any]:
+        """For POST requests: merge auth into the body dict."""
+        body: dict[str, Any] = {}
+        if isinstance(json, dict):
+            body.update(json)
+        # Auth fields go alongside (or override if user supplied them)
+        body.update(self._auth_params())
+        return body
 
     async def _request(
         self,
@@ -234,26 +259,32 @@ class SingleopsClient:
         json: Any = None,
     ) -> Any:
         """Issue an authenticated request with retry on transient errors."""
-        url_path = self._build_url(path, params)
-        full_url = f"{self._base_url}{url_path}"
+        method_upper = method.upper()
+        if method_upper == "GET":
+            url_path = self._build_get_url(path, params)
+            full_url = f"{self._base_url}{url_path}"
+            body: dict[str, Any] | None = None
+        else:
+            # POST/PUT/PATCH/DELETE: auth goes in the body alongside the user payload.
+            url_path = f"{API_PATH_PREFIX}{path}"
+            full_url = f"{self._base_url}{url_path}"
+            body = self._build_post_body(json)
 
         last_exc: SingleopsError | None = None
         for attempt in range(self._max_retries + 1):
-            headers = {"Authorization": f"Bearer {self._api_key}"}
-            if json is not None:
-                headers["Content-Type"] = "application/json"
-
-            log.info("request.start", method=method, path=url_path, attempt=attempt)
+            log.info("request.start", method=method_upper, path=url_path, attempt=attempt)
             t0 = time.monotonic()
             try:
                 response = await self._client.request(
-                    method, full_url, json=json, headers=headers
+                    method_upper,
+                    full_url,
+                    json=body,
                 )
             except httpx.HTTPError as exc:
                 duration_ms = (time.monotonic() - t0) * 1000
                 log.warning(
                     "request.connection_error",
-                    method=method,
+                    method=method_upper,
                     path=url_path,
                     error=str(exc),
                     duration_ms=round(duration_ms, 1),
@@ -262,13 +293,13 @@ class SingleopsClient:
                     await asyncio.sleep(_retry_delay(attempt))
                     continue
                 raise SingleopsConnectionError(
-                    f"Network failure calling Singleops {method} {url_path}: {exc}",
+                    f"Network failure calling SingleOps {method_upper} {url_path}: {exc}",
                 ) from exc
 
             duration_ms = (time.monotonic() - t0) * 1000
             log.info(
                 "request.end",
-                method=method,
+                method=method_upper,
                 path=url_path,
                 status=response.status_code,
                 duration_ms=round(duration_ms, 1),
@@ -278,7 +309,7 @@ class SingleopsClient:
                 delay = _retry_delay(attempt, _parse_retry_after(response))
                 log.warning(
                     "request.retry",
-                    method=method,
+                    method=method_upper,
                     path=url_path,
                     status=response.status_code,
                     attempt=attempt,
@@ -306,8 +337,11 @@ class SingleopsClient:
                     await asyncio.sleep(delay)
                     continue
                 raise
-            except (SingleopsAPIError, SingleopsAuthError,
-                    SingleopsNotFoundError):
+            except (
+                SingleopsAPIError,
+                SingleopsAuthError,
+                SingleopsNotFoundError,
+            ):
                 raise
             except SingleopsError as exc:
                 last_exc = exc
@@ -348,7 +382,7 @@ class SingleopsClient:
 
         # Fallback for any 3xx or other non-2xx we haven't classified.
         raise SingleopsAPIError(
-            f"Singleops returned HTTP {response.status_code}",
+            f"SingleOps returned HTTP {response.status_code}",
             http_status=response.status_code,
             request_id=request_id,
             body=body,
@@ -356,12 +390,141 @@ class SingleopsClient:
 
     # ----- Resource methods ---------------------------------------------------
     #
-    # Add one method per API endpoint, grouped by resource. Pattern:
-    #   async def find_<resources>(self, ...) -> Any
-    #   async def get_<resource>(self, id: int) -> Any
-    #   async def create_<resource>(self, ...) -> Any
-    #   async def update_<resource>(self, id: int, ...) -> Any
+    # Endpoints documented at:
+    #   https://docs.singleops.com/hc/en-us/articles/10379162996119-Lead-Entry-API
+    #   https://docs.singleops.com/hc/en-us/articles/360050109894-SingleOps-API
     #
-    # For list endpoints that may have many pages, add an iter_<resources>()
-    # async generator that auto-paginates — see practicepanther_mcp.client for
-    # the canonical _iter_pages helper pattern.
+
+    async def list_operations(self) -> Any:
+        """List operations (divisions: e.g. Maintenance, Install, Irrigation).
+
+        GET /api/v1/operations
+        Returns: list of operation objects with id, name, and division fields.
+        """
+        return await self._request("GET", "/operations")
+
+    async def list_custom_inputs(self) -> Any:
+        """List custom input fields configured for the account.
+
+        GET /api/v1/custom_inputs
+        Returns: list of custom-input definitions for leads, jobs, clients, items.
+        """
+        return await self._request("GET", "/custom_inputs")
+
+    async def search_clients(
+        self,
+        search_field: str,
+        search_term: str,
+        page: int = 1,
+    ) -> Any:
+        """Search clients by email or phone (prefix match, up to 50 per page).
+
+        GET /api/v1/clients/search_by_field?search_field=email|phone&search_term=...
+        Returns: 0-50 matching clients; paginate with the `page` parameter.
+        """
+        if search_field not in {"email", "phone"}:
+            raise ValueError("search_field must be 'email' or 'phone'")
+        if not search_term:
+            raise ValueError("search_term is required")
+        if page < 1:
+            raise ValueError("page must be >= 1")
+        return await self._request(
+            "GET",
+            "/clients/search_by_field",
+            params={
+                "search_field": search_field,
+                "search_term": search_term,
+                "page": page,
+            },
+        )
+
+    async def iter_search_clients(
+        self,
+        search_field: str,
+        search_term: str,
+        max_pages: int = 20,
+    ) -> Any:
+        """Async generator that auto-paginates client search results.
+
+        Each yield is the raw page response. Stops when the page returns
+        fewer than 50 results or `max_pages` is reached.
+        """
+        for page_num in range(1, max_pages + 1):
+            result = await self.search_clients(
+                search_field=search_field,
+                search_term=search_term,
+                page=page_num,
+            )
+            yield result
+            # Heuristic: stop if result list has fewer than 50 entries.
+            if isinstance(result, list) and len(result) < 50:
+                return
+            if isinstance(result, dict):
+                items = result.get("results") or result.get("data") or []
+                if isinstance(items, list) and len(items) < 50:
+                    return
+
+    async def create_lead(
+        self,
+        operation_id: int,
+        *,
+        client_id: int | None = None,
+        portal_lead: dict[str, Any] | None = None,
+        name: str | None = None,
+        notes: str | None = None,
+        visit_stage_id: int = 8,
+        custom_fields: dict[str, Any] | None = None,
+        bill_addr_1: str | None = None,
+        bill_addr_2: str | None = None,
+        bill_addr_city: str | None = None,
+        bill_addr_state: str | None = None,
+        bill_addr_postal_code: str | None = None,
+        tags: list[str] | None = None,
+        sales_rep_id: int | None = None,
+        job_task_create: bool = False,
+        task: dict[str, Any] | None = None,
+    ) -> Any:
+        """Create a new lead (Job) in SingleOps.
+
+        POST /api/v1/jobs
+        Two modes:
+          1. Existing client: pass ``client_id``.
+          2. New client: pass ``portal_lead`` dict with first_name, last_name,
+             email, phone, mobile, address, etc.
+
+        Returns dict like ``{"success": true, "error": null, "id": 123456}``.
+        """
+        body: dict[str, Any] = {
+            "operation_id": operation_id,
+            "visit": {"visit_stage_id": visit_stage_id},
+        }
+        if client_id is not None:
+            body["client_id"] = client_id
+        if portal_lead is not None:
+            body["portal_lead"] = portal_lead
+        if name is not None:
+            body["name"] = name
+        if notes is not None:
+            body["notes"] = notes
+        if custom_fields:
+            for k, v in custom_fields.items():
+                body[k] = v
+        if bill_addr_1 is not None:
+            body["bill_addr_1"] = bill_addr_1
+        if bill_addr_2 is not None:
+            body["bill_addr_2"] = bill_addr_2
+        if bill_addr_city is not None:
+            body["bill_addr_city"] = bill_addr_city
+        if bill_addr_state is not None:
+            body["bill_addr_state"] = bill_addr_state
+        if bill_addr_postal_code is not None:
+            body["bill_addr_postal_code"] = bill_addr_postal_code
+        if tags:
+            body["tags"] = tags
+        if sales_rep_id is not None:
+            body["sales_rep_id"] = sales_rep_id
+        if job_task_create and task is not None:
+            body["job_task_create"] = True
+            body["task"] = task
+
+        return await self._request("POST", "/jobs", json=body)

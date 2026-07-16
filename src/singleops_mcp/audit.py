@@ -33,6 +33,7 @@ The audit sink defaults to stderr. Override via env var::
 This module is intentionally dependency-free (stdlib only) so it works in
 every MCP without adding to pyproject.toml dependencies.
 """
+
 from __future__ import annotations
 
 import contextlib
@@ -58,9 +59,16 @@ _REDACT_KEYS: frozenset[str] = frozenset(
         "token",
         "access_token",
         "refresh_token",
+        "user_token",
         "authorization",
         "x-api-key",
         "client_secret",
+        # PII (most vertical SaaS MCPs deal with customer contact info)
+        "email",
+        "phone",
+        "mobile",
+        "ssn",
+        "tax_id",
     }
 )
 _REDACTED = "***REDACTED***"
@@ -144,11 +152,7 @@ class _AuditRecord:
 
 
 def _utc_now_iso() -> str:
-    return (
-        datetime.now(timezone.utc)
-        .isoformat(timespec="milliseconds")
-        .replace("+00:00", "Z")
-    )
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 @contextmanager

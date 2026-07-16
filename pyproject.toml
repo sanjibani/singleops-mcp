@@ -1,14 +1,27 @@
 [project]
-name = "singleops_mcp"
+name = "singleops-mcp"
 dynamic = ["version"]
-description = "MCP server for the SingleOps API"
+description = "MCP server for the SingleOps Public API (green-industry field service: landscaping, tree care, irrigation, lawn care, sod farms)"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [
     { name = "Sanjibani Choudhury", email = "schoudhury1991@gmail.com" },
 ]
-keywords = ["mcp", "model-context-protocol", "singleops_mcp"]
+keywords = [
+    "mcp",
+    "model-context-protocol",
+    "singleops",
+    "singleops-mcp",
+    "landscaping",
+    "tree-care",
+    "arborist",
+    "irrigation",
+    "lawn-care",
+    "green-industry",
+    "field-service",
+    "vertical-saas",
+]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
@@ -32,9 +45,9 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/sanjibani/singleops_mcp"
-Issues = "https://github.com/sanjibani/singleops_mcp/issues"
-Changelog = "https://github.com/sanjibani/singleops_mcp/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/sanjibani/singleops-mcp"
+Issues = "https://github.com/sanjibani/singleops-mcp/issues"
+Changelog = "https://github.com/sanjibani/singleops-mcp/blob/main/CHANGELOG.md"
 "Other MCPs" = "https://github.com/sanjibani?q=-mcp"
 "Custom MCP engagements" = "https://sanjibani.github.io/mcp-services/"
 
